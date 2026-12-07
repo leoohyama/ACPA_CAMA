@@ -3,41 +3,124 @@ import matplotlib.pyplot as plt
 import geopandas as gpd
 import numpy as np
 
+#we need this for open street maps
+import osmnx as ox
+
+#get gainesville Florida, USA
+place = "Gainesville, Florida, USA"
+university = "University of Florida"
+boundary_gdf = ox.geocode_to_gdf(place)
+boundary_UF = ox.geocode_to_gdf(university)
+crs_openmaps = boundary_gdf.crs #save the crs from open street maps for later use on sales pricing
+boundary_gdf.plot()
+graph = ox.graph_from_place(place, network_type= "drive")
+nodes, roads = ox.graph_to_gdfs(graph)
+
+#check to see if the crs matches boundardy_gdf crs
+nodes.crs == crs_openmaps
+
+#now filter for main roads (Archer, Newberry, University, 13th street, 16th avenue)
+target_rds = [
+    'Archer Road',
+    'Newberry Road',
+    'University Avenue',
+    '13th Street',
+    '16th Avenue',
+    '34th Street'
+]
+pattern = r'\b(?:' + '|'.join(target_rds) + r')\b'
+
+bigroads = roads[
+    roads['name'].fillna('').astype(str).str.contains(pattern, case=False, regex=True)
+]
+
+# Verify every street-name derivation captured
+bigroads['name'].astype(str).value_counts()
+
 #right now this script exercises some basic data exploration
 # using various python libraries
 
-sales = pd.read_csv("data/ACPA_CAMAData/Sales.txt",sep="\t")
-property = pd.read_csv("data/ACPA_CAMAData/Property.txt",sep="\t")
-geo = gpd.read_file("data/publicparcels/PublicParcels.shp")
+#read in property code data 
 
-geo_safe = geo.drop(columns=['geometry'])
-geo.nlargest(5, 'StatedArea')[['Prop_ID', 'FULLADDR', 'StatedArea', 'Shape_Area']]
+#need to identify columns that need to be read as strings because they are codes
+code_cols = {
+    'Prop_Use_Code': 'string',
+    'City_Code': 'string',
+    'NBHD_Code': 'string',
+    'SBDV_Code': 'string',
+}
+prop = pd.read_csv("data/ACPA_CAMAData/Property.txt", sep="\t", dtype=code_cols)
 
-#get info on geo
-geo.columns
+#explore the property data a bit
+prop["Prop_Use_Code"].unique()
+prop["prop_id"].is_unique
+(
+    prop.groupby(['Prop_Use_Code', 'Prop_Use_Desc'], dropna=False)
+    .size()
+    .reset_index(name ='n')
+    .sort_values('n', ascending=False)
+    .head(25)
+    )
 
+prop[['HtdSqFt', 'Acres']].describe()
+prop['Prop_Use_Code'].unique().tolist()
+sfh_codes = ['00100', '00102']  # swap to ['100', '102'] if the raw file has no leading zero
+
+prop_sfh = prop.query("Prop_Use_Code in @sfh_codes")
+prop_sfh['Prop_Use_Desc'].unique().tolist()
+prop_sfh[['HtdSqFt', 'Acres']].describe()
+
+
+#get the unique prop ids from the cleaned property.txt file
+prop_id_filter = set(prop_sfh['prop_id'])
+
+# we need to read in the shapefiles for gainesville and also note that the shape areas for 
+#some of the elements are inflated due to error
+
+#choose columns in the geo file to keep
+keep_cols = ['Prop_ID', 'FULLADDR', 'INC_MUNI', 'POST_CODE', 'Shape_Area']
 #filter geo to just gainesville for now
 gnv_zips = [
     '32601', '32603', '32605', '32606', '32607',
     '32608', '32609', '32610', '32611', '32612',
     '32641', '32653'
 ]
-geo_gnv = (
-    geo.assign(zip5=lambda x: x['POST_CODE'].astype(str).str.strip().str[:5])
+#load in the shape file using the set filters for prop ID and gainesville zipcodes
+geo = (
+    gpd.read_file("data/publicparcels/PublicParcels.shp", columns=keep_cols)
+       .assign(
+           zip5=lambda x: x['POST_CODE'].astype(str).str.strip().str[:5],
+           acres=lambda x: x['Shape_Area']/ 43560
+       )
        .query("zip5 in @gnv_zips")
+       .query("Prop_ID in @prop_id_filter")
 )
 
+#get info on geo
+geo.columns
+
 #plot the shapefile quickly to see
-map = geo_gnv.plot(column="Shape_Area", legend=True)
-map.set_title("Areas for Gainesville Parcels")
+mapgnv = geo.plot(column="Shape_Area", legend=True)
+mapgnv.set_title("Areas for Gainesville Parcels")
+
+# Quick schema peek (runs in ~2 ms, unlocks Tab completion on `sales['...']`)
+sales_peek = pd.read_csv("data/ACPA_CAMAData/Sales.txt", sep="\t", nrows=5)
+sales_peek.columns.tolist()
+
+# now read in sales data with the same filters
+sales = (
+    pd.read_csv("data/ACPA_CAMAData/Sales.txt",sep="\t", 
+    dtype = {'DOR_Qual_Code' : 'string', 'Sale_Page' : 'string','Sale_Book': 'string'},
+    parse_dates=['Sale_Date'])
+    .assign(qual_code = lambda x: x['DOR_Qual_Code'].str.strip().str.zfill(2))
+    .query("prop_id in @prop_id_filter")
+    )
+
 
 #look at the head of the dataset(s)
 sales.head( n = 10)
 sales.info()
 sales.Sale_Qualified.unique()
-
-property.head( n = 10)
-
 
 #look at min and max of sales data
 sales.Sale_Price.max()
@@ -46,45 +129,6 @@ sales.Sale_Price.min()
 sales.describe()
 sales['Sale_Price'].min()
 sales['Sale_Price'].max()
-
-float(sales['Sale_Price'].max())
-
-
-#get an average
-sales.Sale_Price.mean(skipna=True)
-
-#plot histograms
-sales.Sale_Price.hist()
-
-plt.show()
-
-#######
-
-
-#ok now let's join sales prices to geo
-#but first let's see if there are multiple sales for each id
-sales['prop_id'].value_counts()
-#so above we see that there afre definitely multiple sales for property ID
-
-#now let's see if we can keep the newest date
-print("Sale_Qualified:", sales['Sale_Qualified'].value_counts(dropna=False))
-print("\nSale_Vac_Imp:", sales['Sale_Vac_Imp'].value_counts(dropna=False))
-
-# Check unit relationship between Shape_Area and StatedArea (~43,560 = sq ft vs acres)
-ratio = (geo['Shape_Area'] / geo['StatedArea'].replace(0, np.nan)).median()
-print(f"\nMedian Shape_Area / StatedArea ratio: {ratio:,.1f}")
-
-# See what building / use-code columns exist in Property.txt
-property.info()sales['Sale_Date'] = pd.to_datetime(sales["Sale_Date"])
-
-(
-    sales.groupby(['Sale_Qualified', 'DOR_Qual_Code'], dropna=False)['Sale_Price']
-         .agg(['count', 'min', 'median', 'max'])
-         .sort_values('count', ascending=False)
-         .head(15)
-)
-
-sales['Sale_Vac_Imp'].unique()
 
 
 # codes to keep for legitimate sales 
@@ -97,79 +141,95 @@ keep_codes = [
 sales_clean = (
     sales.query("Sale_Vac_Imp == 'No'")
          .query("Sale_Qualified == 'Q'")
-         .query("Sale_Date > '2023-01-01' and Sale_Date <= '2026-12-31'")
+         .query("Sale_Date >= '2023-01-01' and Sale_Date <= '2026-12-31'")
          .query("Sale_Price > 100")
          .query("DOR_Qual_Code in @keep_codes")
          .sort_values('Sale_Date', ascending=False)
          .drop_duplicates(subset=['prop_id'], keep="first")
          )
 
-#we have no NA prices
-sales_clean['Sale_Price'].isna().sum()
+print(sales["Sale_Vac_Imp"].unique())
 
-#now let's clean up the geo areas
-geo_sales = geo_gnv.merge(
-    sales_clean,
-    left_on='Prop_ID',
-    right_on='prop_id',
-    how='left'
-)
+#get an average
+plt.clf()
+sales_clean.Sale_Price.mean(skipna=True)
+sales_clean.Sale_Price.hist()
+sales_clean.Sale_Price.describe()
 
-# Peek at the 10.5-billion-acre typo(s)
-geo_sales.nlargest(5, 'StatedArea')[['Prop_ID', 'FULLADDR', 'StatedArea', 'Shape_Area', 'Sale_Price']]
+####### Ok now let's join sales by property and geo location 
 
-# Drop StatedArea and build clean acres + price_per_acre from Shape_Area
-geo_sales_clean = (
-    geo_sales.drop(columns=['StatedArea'])
-             .assign(
-                 acres=lambda x: x['Shape_Area'].where(x['Shape_Area'] >= 500) / 43560,
-                 price_per_acre=lambda x: x['Sale_Price'] / x['acres'],
-                 log_price_per_acre=lambda x: np.log10(x['price_per_acre'])
-             )
-)
+prop_merge = prop_sfh[['prop_id', 'Parcel', 'City_Code', 'Prop_Use_Code', 'Prop_Use_Desc', 'Acres', 'HtdSqFt']]
+sales_merge = sales_clean[['prop_id', 'Sale_Date', 'Sale_Price', 'qual_code']]
 
-#filter out sales dates beyond 3 years ago
-#and also develop new metric of price per area of property 
-
-geo_sales_new_price = (
-    geo_sales.assign(
-        stated_area_clean=lambda x: x['StatedArea'].replace(0, np.nan),
-                 price_per_unit=lambda x: x['Sale_Price'] / x['StatedArea'],
-                 log_sales=lambda x: np.log(x['price_per_unit'])
-             )
+final_geo_gnv = (
+    geo.rename(columns={'Prop_ID': 'prop_id'})
+    .merge(prop_merge, on = 'prop_id', how = 'left')
+    .merge(sales_merge, on = 'prop_id', how = 'left')
+    .assign(pricepersqft = lambda x: x['Sale_Price']/x['HtdSqFt'].where(x['HtdSqFt']>0))
+    .assign(priceperacre = lambda x: x['Sale_Price']/x['Acres'].where(x['Acres']>0))
+    .to_crs(crs_openmaps)
 )
 
 
+plt.clf()
+final_geo_gnv.pricepersqft.hist()
+mapgnv = final_geo_gnv.plot(column="pricepersqft", legend=True)
 
-map = geo_sales_new_price.plot(column="log_sales", legend=True)
-plt.close('all')  # clears any leftover GeoPandas map figures
+plt.close('all')
 
-geo_sales_new_price['log_sales'].hist(bins=100, ax=ax)
-ax.set_xlabel('log10(Price per Unit)')
-plt.show()
+sold_gnv = final_geo_gnv.dropna(subset=['pricepersqft'])
+vmin, vmax = sold_gnv['pricepersqft'].quantile([0.05, 0.95])
+sold_pts = sold_gnv.set_geometry(sold_gnv.geometry.centroid)
 
-fig, ax = plt.subplots(figsize=(10, 8))
-geo_sales_new_price.plot(
-    column="log_sales",
+
+fig, ax = plt.subplots(figsize=(10, 10))
+# Layer 1: City boundary polygon (drawn first so roads sit on top of the fill)
+boundary_gdf.plot(
+    ax=ax,
+    facecolor='#f4f4f4',
+    edgecolor='#cecece',
+    linewidth=1.5, zorder = 1
+)
+#layer 2 parcel shape file
+final_geo_gnv.plot(ax=ax, color='#e6e6e6', linewidth=0, zorder=2)
+
+#Layer 3: University of Florida
+boundary_UF.plot(ax=ax, color = '#e69d2f', zorder = 3)
+
+
+#layer 4 road network 
+roads.plot(
+    ax=ax,
+    color='#b5b0b0',
+    linewidth=0.6,
+    alpha=0.5, zorder = 4
+)
+
+sold_pts.plot(
+    column='pricepersqft',
+    ax=ax,
+    cmap='viridis',
+    vmin=vmin,
+    vmax=vmax,
+    markersize=5,
+    alpha=0.5,
     legend=True,
-    missing_kwds={"color": "lightgrey", "label": "No 2023+ sale / 0 area"},
-    ax=ax
+    legend_kwds={'label': 'Price per Sq Ft ($)', 'shrink': 0.6}, 
+    zorder = 5
+)
+
+# Layer 6: Main Driveable road network
+bigroads.plot(
+    ax=ax,
+    color='#090808',
+    linewidth=1,
+    alpha=1,
+    zorder = 6
 )
 
 
-geo_sales_new_price['log_sales'].isna().sum()
+ax.set_title('Gainesville Single-Family Sales ($ / Heated Sq Ft, 2023–2026)')
+ax.set_axis_off()
+plt.tight_layout()
 
 
-# Leftjoin, keeping geo on the left to preserve the GeoDataFrame class
-geo_sales = geo.merge(
-    new_df,
-    left_on='Prop_ID',
-    right_on='prop_id',
-    how='left'
-)
-
-print("Total parcels:        ", len(geo_sales_new_price))
-print("Matched a 2023+ sale: ", geo_sales_new_price['Sale_Price'].notna().sum())
-print("Missing StatedArea:   ", geo_sales_new_price['StatedArea'].isna().sum())
-print("Zero StatedArea:      ", (geo_sales_new_price['StatedArea'] == 0).sum())
-print("Valid finite log_sale:", np.isfinite(geo_sales_new_price['log_sales']).sum())
