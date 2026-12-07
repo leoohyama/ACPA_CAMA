@@ -1,0 +1,11 @@
+---
+title: "Ideas"
+format: html
+---
+
+This will a space for putting down ideas on how to tangle with the dataset and plan future analyses using python. 
+
+
+-start developing plots to assess data
+-based off plots figure out trends and possible avenues of research
+
