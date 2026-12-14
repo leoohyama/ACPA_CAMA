@@ -1,7 +1,10 @@
+from numpy import mean
+from IPython.core.pylabtools import figsize
 import pandas as pd
 import matplotlib.pyplot as plt
 import geopandas as gpd
 import numpy as np
+
 
 #we need this for open street maps
 import osmnx as ox
@@ -96,6 +99,13 @@ geo = (
        .query("Prop_ID in @prop_id_filter")
 )
 
+# 1 row per Gainesville SFH parcel (eliminates multi-polygon cloning at the source)
+gnv_parcels = (
+    geo.drop(columns='geometry')
+    .rename(columns={'Prop_ID': 'prop_id'})
+    .drop_duplicates(subset=['prop_id'])
+)
+
 #get info on geo
 geo.columns
 
@@ -137,7 +147,8 @@ keep_codes = [
     "02-Qualified Credible Eviden",
 ]
 
-# Clean sales data 
+
+# Clean sales data (keeps all unique sale dates per property in 2023–2026)
 sales_clean = (
     sales.query("Sale_Vac_Imp == 'No'")
          .query("Sale_Qualified == 'Q'")
@@ -145,8 +156,8 @@ sales_clean = (
          .query("Sale_Price > 100")
          .query("DOR_Qual_Code in @keep_codes")
          .sort_values('Sale_Date', ascending=False)
-         .drop_duplicates(subset=['prop_id'], keep="first")
-         )
+         .drop_duplicates(subset=['prop_id', 'Sale_Date'], keep="first")
+)
 
 print(sales["Sale_Vac_Imp"].unique())
 
@@ -159,7 +170,10 @@ sales_clean.Sale_Price.describe()
 ####### Ok now let's join sales by property and geo location 
 
 prop_merge = prop_sfh[['prop_id', 'Parcel', 'City_Code', 'Prop_Use_Code', 'Prop_Use_Desc', 'Acres', 'HtdSqFt']]
-sales_merge = sales_clean[['prop_id', 'Sale_Date', 'Sale_Price', 'qual_code']]
+sales_merge = (
+    sales_clean.drop_duplicates(subset=['prop_id'], keep="first")
+    [['prop_id', 'Sale_Date', 'Sale_Price', 'qual_code']]
+)
 
 final_geo_gnv = (
     geo.rename(columns={'Prop_ID': 'prop_id'})
@@ -228,8 +242,63 @@ bigroads.plot(
 )
 
 
-ax.set_title('Gainesville Single-Family Sales ($ / Heated Sq Ft, 2023–2026)')
+ax.set_title('Gainesville Single-Family Sales ($ / Sq Ft, 2023–2026)')
 ax.set_axis_off()
 plt.tight_layout()
 
+#alright let's examine the sales records by year
+gnv_df = (
+    gnv_parcels
+    .merge(prop_merge, on='prop_id', how='left')
+    .merge(sales_clean[['prop_id', 'Sale_Date', 'Sale_Price', 'qual_code']], on='prop_id', how='inner')
+    .assign(
+        pricepersqft=lambda x: x['Sale_Price'] / x['HtdSqFt'].where(x['HtdSqFt'] > 0),
+        priceperacre=lambda x: x['Sale_Price'] / x['Acres'].where(x['Acres'] > 0),
+    )
+)
 
+
+#let's drop NAs in sale date and parse the dates into months and year 
+gnv_df2 = (gnv_df.dropna(subset='Sale_Date')
+    .assign(Sale_Month = lambda x: pd.DatetimeIndex(x['Sale_Date']).month)
+    .assign(Sales_Year = lambda x: pd.DatetimeIndex(x['Sale_Date']).year)
+    .groupby('Sales_Year').size()
+    )
+
+
+fig,ax = plt.subplots(figsize = (8,5))
+gnv_df2.plot(kind = 'bar',ax = ax, color  = 'steelblue')
+ax.set_title('Sales Records by Year')
+ax.set_xlabel('Year')
+ax.set_ylabel('Count')
+
+
+#ok now let's ask the question, in the past 4 years
+#which houses have sold multiple times and are
+#the houses that sell often cheaper or pricier?
+
+sale_frequency_price = (gnv_df.dropna(subset=['pricepersqft', 'Sale_Date'])
+    .assign(Sale_Month = lambda x: pd.DatetimeIndex(x['Sale_Date']).month)
+    .assign(Sales_Year = lambda x: pd.DatetimeIndex(x['Sale_Date']).year)
+    .assign(id_col = lambda x: range(1, len(x)+ 1))
+    .groupby(['prop_id']).agg(total_count = ('id_col', 'count'),
+    median_price = ('pricepersqft', 'median'))
+    )
+
+
+#check the distribution of the sales counts by parcel id
+sale_frequency_price.value_counts('total_count')
+sale_frequency_price.groupby("total_count").agg(median_price = ('median_price', 'median'))
+
+
+#ok we have some outliers, let's filter for the the parcels with 7 sales in 4 years...str
+sevensales_ids = sale_frequency_price.query("total_count == 7").index
+
+#now let's just pull the prop id for these
+wtf = (
+    gnv_df.query("prop_id in @sevensales_ids")
+    .sort_values(["prop_id", "Sale_Date"])
+)
+wtf.to_dict(orient='list')
+wtf[['Acres','City_Code', 'Prop_Use_Code','Sale_Date',
+'qual_code','pricepersqft','Prop_Use_Desc','INC_MUNI']].to_dict(orient='list')
