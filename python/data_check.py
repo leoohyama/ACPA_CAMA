@@ -292,11 +292,11 @@ sale_frequency_price.groupby("total_count").agg(median_price = ('median_price', 
 
 
 #ok we have some outliers, let's filter for the the parcels with 7 sales in 4 years...str
-sevensales_ids = sale_frequency_price.query("total_count == 7").index
+sales_id = sale_frequency_price.query("total_count == 3").index
 
 #now let's just pull the prop id for these
 wtf = (
-    gnv_df.query("prop_id in @sevensales_ids")
+    gnv_df.query("prop_id in @sales_id")
     .sort_values(["prop_id", "Sale_Date"])
 )
 wtf.to_dict(orient='list')

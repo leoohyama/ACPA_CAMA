@@ -1,0 +1,13 @@
+name: acpa-cama
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.13
+  - pandas
+  - geopandas
+  - osmnx
+  - matplotlib
+  - requests
+  - pyarrow
+  - ipykernel
