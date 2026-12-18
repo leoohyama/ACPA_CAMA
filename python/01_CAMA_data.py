@@ -27,7 +27,7 @@ def sync_cama_data(force: bool = False):
 #if there is a state file (json receipt of data) and force is not TRUE
     if STATE_FILE.exists() and not force:
         #then load the state file into memory
-        state = json.load(STATE_FILE.read_text())
+        state = json.loads(STATE_FILE.read_text())
 
         #grab the etag and last modified values from the state object and assign it to 
         # #headers    
